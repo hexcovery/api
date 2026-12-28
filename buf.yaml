@@ -1,0 +1,8 @@
+version: v2
+modules:
+  - path: proto
+# FILE is buf's strictest set: it also keeps the generated Go code compatible,
+# and unlike WIRE it refuses a deleted RPC, which agents already installed call.
+breaking:
+  use:
+    - FILE

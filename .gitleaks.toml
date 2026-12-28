@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "hexcovery-credential"
+description = "Hexcovery ingest key or access token"
+regex = '''\bhx[a-z]?_[0-9a-f]{64}\b'''
+keywords = ["hx"]

@@ -1,0 +1,1147 @@
+// Copyright 2026 Hexcovery S.r.l.
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package hexcovery.ingest.v1;
+
+option go_package = "github.com/hexcovery/api/ingest/v1;ingestv1";
+
+// IngestService receives what the Hexcovery agent collects: one RPC per kind of
+// object, each taking a batch of its message. Every call carries the ingest key
+// as `x-api-key` metadata; the response says how many entries of the batch were
+// accepted (received) and how many were not (rejected).
+//
+// An entry is rejected when its timestamp is more than 48 hours before or 10
+// minutes after the server's clock; rejected_reason says so.
+//
+// A call the server refuses accepts nothing. Its gRPC status says why:
+//   - UNAUTHENTICATED: the ingest key is missing or not valid;
+//   - INVALID_ARGUMENT: an entry is malformed: an identifier that is not 16 bytes,
+//     a LifecycleEvent of an unknown kind or without a host. One such entry
+//     refuses the whole batch: fix it before resending;
+//   - RESOURCE_EXHAUSTED: the organization is over its ingest limit, the batch is
+//     over 16 MB, or, when the status carries RetryInfo, the server asks to send
+//     the same batch again after that delay;
+//   - UNAVAILABLE: the server cannot answer now; send the batch again later.
+//
+// Identifiers are UUIDs in 16-byte binary form, empty when they do not apply:
+//   - host_id: the machine, a one-way hash of its machine-id or else a random
+//     value; for a Kubernetes node, a hash of the node name (also node_id);
+//   - cluster_id: the cluster, the UID of its kube-system namespace.
+//
+// An `optional` field is absent when its source does not report the value, so
+// that unknown is distinct from a measured 0.
+service IngestService {
+  rpc ExportHosts(ExportHostsRequest) returns (ExportHostsResponse);
+  rpc ExportDisks(ExportDisksRequest) returns (ExportDisksResponse);
+  rpc ExportFilesystems(ExportFilesystemsRequest) returns (ExportFilesystemsResponse);
+  rpc ExportNetworks(ExportNetworksRequest) returns (ExportNetworksResponse);
+  rpc ExportProcesses(ExportProcessesRequest) returns (ExportProcessesResponse);
+  rpc ExportK8sNodes(ExportK8sNodesRequest) returns (ExportK8sNodesResponse);
+  rpc ExportK8sNamespaces(ExportK8sNamespacesRequest) returns (ExportK8sNamespacesResponse);
+  rpc ExportK8sPods(ExportK8sPodsRequest) returns (ExportK8sPodsResponse);
+  rpc ExportK8sContainers(ExportK8sContainersRequest) returns (ExportK8sContainersResponse);
+  rpc ExportK8sWorkloads(ExportK8sWorkloadsRequest) returns (ExportK8sWorkloadsResponse);
+  rpc ExportK8sJobs(ExportK8sJobsRequest) returns (ExportK8sJobsResponse);
+  rpc ExportK8sCronJobs(ExportK8sCronJobsRequest) returns (ExportK8sCronJobsResponse);
+  rpc ExportK8sHPAs(ExportK8sHPAsRequest) returns (ExportK8sHPAsResponse);
+  rpc ExportK8sPVCs(ExportK8sPVCsRequest) returns (ExportK8sPVCsResponse);
+  rpc ExportK8sVolumes(ExportK8sVolumesRequest) returns (ExportK8sVolumesResponse);
+  rpc ExportK8sEvents(ExportK8sEventsRequest) returns (ExportK8sEventsResponse);
+  rpc ExportLogs(ExportLogsRequest) returns (ExportLogsResponse);
+  rpc ExportSystemdUnits(ExportSystemdUnitsRequest) returns (ExportSystemdUnitsResponse);
+  rpc ExportSensors(ExportSensorsRequest) returns (ExportSensorsResponse);
+  rpc ExportSmartDevices(ExportSmartDevicesRequest) returns (ExportSmartDevicesResponse);
+  rpc ExportRaidArrays(ExportRaidArraysRequest) returns (ExportRaidArraysResponse);
+  rpc ExportLifecycleEvents(ExportLifecycleEventsRequest) returns (ExportLifecycleEventsResponse);
+}
+
+// ============================================================================
+// HOST
+// ============================================================================
+
+message ExportHostsRequest {
+  repeated HostMetric hosts = 1;
+}
+
+message ExportHostsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message HostMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+
+  // CPU time by mode, 0..100 of the whole machine whatever its number of cores.
+  // Guest time is also inside user. Absent on the first sample: a percentage needs two.
+  uint32 cpu_count = 10;
+  optional float cpu_user_pct = 11;
+  optional float cpu_system_pct = 12;
+  optional float cpu_idle_pct = 13;
+  optional float cpu_iowait_pct = 14;
+  optional float cpu_steal_pct = 15;
+  optional float cpu_nice_pct = 16;
+  optional float cpu_irq_pct = 17;
+  optional float cpu_softirq_pct = 18;
+  optional float cpu_guest_pct = 19;
+
+  // Memory
+  uint64 mem_total_bytes = 20;
+  uint64 mem_used_bytes = 21; // buffers and page cache left out, unlike on a node, a pod or a container
+  uint64 mem_free_bytes = 22;
+  uint64 mem_available_bytes = 23;
+  uint64 mem_buffers_bytes = 24;
+  uint64 mem_cached_bytes = 25;
+  uint64 mem_slab_bytes = 26;
+  float mem_used_pct = 27;
+  uint64 swap_total_bytes = 28;
+  uint64 swap_used_bytes = 29;
+  uint64 swap_free_bytes = 30;
+  float swap_used_pct = 31;
+
+  // Load
+  float load1 = 40;
+  float load5 = 41;
+  float load15 = 42;
+
+  // Processes
+  uint32 procs_running = 50;
+  uint32 procs_blocked = 51;
+  optional uint32 procs_total = 52;
+
+  // System
+  uint64 context_switches = 60; // cumulative since boot
+  uint64 interrupts = 61; // cumulative since boot
+  uint64 uptime_seconds = 62;
+
+  // Agent
+  string agent_version = 70;
+
+  // CPU in use over all cores, 0..100: non-idle time (user+nice,
+  // system+irq+softirq, iowait, steal) over all time.
+  optional float cpu_used_pct = 79;
+
+  // Per-core CPU breakdown: the aggregate cpu_*_pct above, per core. Index = core
+  // number (CPU0, CPU1, ...), length = cpu_count. Values 0..100 of the core.
+  repeated float cpu_core_user_pct = 80;
+  repeated float cpu_core_system_pct = 81;
+  repeated float cpu_core_idle_pct = 82;
+  repeated float cpu_core_iowait_pct = 83;
+  repeated float cpu_core_irq_pct = 84;
+  repeated float cpu_core_softirq_pct = 85;
+  repeated float cpu_core_steal_pct = 86;
+  repeated float cpu_core_nice_pct = 87;
+  repeated float cpu_core_guest_pct = 88;
+  repeated float cpu_core_used_pct = 89; // cpu_used_pct per core
+
+  // vmstat counters (cumulative since boot, from /proc/vmstat).
+  optional uint64 page_faults = 100; // pgfault
+  optional uint64 page_major_faults = 101; // pgmajfault
+  optional uint64 swap_in_pages = 102; // pswpin
+  optional uint64 swap_out_pages = 103; // pswpout
+  optional uint64 pages_scanned = 104; // pgscan_* summed
+  optional uint64 pages_stolen = 105; // pgsteal_* summed
+
+  // Memory detail, the values of the moment (/proc/meminfo)
+  uint64 mem_dirty_bytes = 106;
+  uint64 mem_writeback_bytes = 107;
+  uint64 mem_mapped_bytes = 108;
+  uint64 mem_shmem_bytes = 109;
+  uint64 mem_committed_bytes = 110;
+  uint64 hugepages_total = 111;
+  uint64 hugepages_free = 112;
+
+  // System extras (/proc/stat)
+  uint64 forks = 113; // cumulative since boot
+  int64 boot_time_unix_nano = 115;
+
+  // TCP/socket summary (host-global, /proc/net/snmp + /proc/net/sockstat).
+  optional uint32 tcp_in_use = 120; // sockstat TCP inuse
+  optional uint32 tcp_established = 121; // snmp Tcp CurrEstab (gauge)
+  optional uint32 tcp_time_wait = 122; // sockstat TCP tw
+  optional uint64 tcp_active_opens = 123; // snmp Tcp ActiveOpens (cumulative)
+  optional uint64 tcp_passive_opens = 124; // snmp Tcp PassiveOpens
+  optional uint64 tcp_retrans_segs = 125; // snmp Tcp RetransSegs
+  optional uint64 tcp_in_errs = 126; // snmp Tcp InErrs
+  optional uint32 udp_in_use = 127; // sockstat UDP inuse
+  optional uint32 sockets_used = 128; // sockstat sockets used
+
+  // File descriptors (host-global, /proc/sys/fs/file-nr)
+  optional uint64 fd_allocated = 130;
+  optional uint64 fd_max = 131;
+
+  // Entropy (/proc/sys/kernel/random/entropy_avail)
+  optional uint32 entropy_avail = 132;
+}
+
+// ============================================================================
+// DISK
+// ============================================================================
+
+message ExportDisksRequest {
+  repeated DiskMetric disks = 1;
+}
+
+message ExportDisksResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message DiskMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+  string device = 4; // the kernel's name: "sda", "nvme0n1"
+
+  // Read I/O
+  uint64 reads_completed = 10;
+  uint64 reads_merged = 11;
+  uint64 read_bytes = 12;
+  uint64 read_time_ms = 13;
+
+  // Write I/O
+  uint64 writes_completed = 20;
+  uint64 writes_merged = 21;
+  uint64 write_bytes = 22;
+  uint64 write_time_ms = 23;
+
+  // Queue
+  uint32 io_in_progress = 30;
+  uint64 io_time_ms = 31;
+  uint64 weighted_io_time_ms = 32;
+
+  // Average service latency per op (ms), agent-computed from time/ops deltas:
+  // absent without an operation since the previous sample.
+  optional float read_latency_ms = 40;
+  optional float write_latency_ms = 41;
+
+  // Discard/TRIM (newer kernels)
+  optional uint64 discards_completed = 42;
+  optional uint64 discard_bytes = 43;
+}
+
+// ============================================================================
+// FILESYSTEM
+// ============================================================================
+
+message ExportFilesystemsRequest {
+  repeated FilesystemMetric filesystems = 1;
+}
+
+message ExportFilesystemsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message FilesystemMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+  string mountpoint = 4;
+  string device = 5; // the mounted source: "/dev/sda1"
+  string fs_type = 6;
+
+  // Space
+  uint64 capacity_bytes = 10;
+  uint64 used_bytes = 11;
+  uint64 free_bytes = 12;
+  uint64 available_bytes = 13;
+  float used_pct = 14;
+
+  // Inodes
+  uint64 inodes_total = 20;
+  uint64 inodes_used = 21;
+  uint64 inodes_free = 22;
+  optional float inodes_used_pct = 23; // absent on a filesystem with no fixed number of inodes
+}
+
+// ============================================================================
+// NETWORK
+// ============================================================================
+
+message ExportNetworksRequest {
+  repeated NetworkMetric networks = 1;
+}
+
+message ExportNetworksResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message NetworkMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+  string interface = 4;
+
+  // Receive
+  uint64 rx_bytes = 10;
+  uint64 rx_packets = 11;
+  uint64 rx_errors = 12;
+  uint64 rx_dropped = 13;
+  uint64 rx_fifo = 14;
+  uint64 rx_frame = 15;
+  uint64 rx_compressed = 16;
+  uint64 rx_multicast = 17;
+
+  // Transmit
+  uint64 tx_bytes = 20;
+  uint64 tx_packets = 21;
+  uint64 tx_errors = 22;
+  uint64 tx_dropped = 23;
+  uint64 tx_fifo = 24;
+  uint64 tx_collisions = 25;
+  uint64 tx_carrier = 26;
+  uint64 tx_compressed = 27;
+
+  // Link state (/sys/class/net/<if>/{operstate,speed})
+  string operstate = 30;
+  optional uint64 speed_bytes_per_second = 31;
+}
+
+// ============================================================================
+// PROCESS
+// ============================================================================
+
+message ExportProcessesRequest {
+  repeated ProcessMetric processes = 1;
+}
+
+message ExportProcessesResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message ProcessMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+
+  // Identity
+  uint32 pid = 10;
+  string name = 11;
+  string cmdline = 12;
+  string user = 13;
+
+  // Hierarchy
+  uint32 parent_pid = 20;
+  uint32 num_threads = 21;
+
+  // CPU, in percent of one core: a process on several cores passes 100.
+  float cpu_user_pct = 30;
+  float cpu_system_pct = 31;
+  float cpu_total_pct = 32;
+  uint64 cpu_time_user_ms = 33;
+  uint64 cpu_time_system_ms = 34;
+
+  // Memory
+  uint64 mem_rss_bytes = 40;
+  uint64 mem_vms_bytes = 41;
+  uint64 mem_shared_bytes = 42;
+  uint64 mem_data_bytes = 43;
+  float mem_rss_pct = 44;
+
+  // I/O through read and write calls, page cache included; cumulative
+  // (/proc/<pid>/io: rchar, wchar, syscr, syscw)
+  optional uint64 io_read_bytes = 50;
+  optional uint64 io_write_bytes = 51;
+  optional uint64 io_read_ops = 52;
+  optional uint64 io_write_ops = 53;
+
+  // File Descriptors
+  optional uint32 fd_open = 60;
+  optional uint32 fd_limit = 61; // the soft limit
+
+  // State
+  string state = 70; // the kernel's letter: "R", "S", "D", "Z", "T", "I", ...
+  int32 nice = 71;
+
+  // Timing
+  int64 start_time_unix_nano = 80; // 0 if unknown
+  optional uint64 uptime_seconds = 81;
+
+  // Container
+  string runtime = 90; // "docker", "containerd", "cri-o", "podman"; "systemd" on the host; else "unknown"
+  string container_id = 91; // its first 12 characters
+
+  // Faults (/proc/<pid>/stat) and context switches (/proc/<pid>/status), cumulative
+  uint64 page_minor_faults = 100; // minflt
+  uint64 page_major_faults = 101; // majflt
+  uint64 voluntary_context_switches = 102;
+  uint64 nonvoluntary_context_switches = 103;
+}
+
+// ============================================================================
+// K8S NODE
+// ============================================================================
+
+message ExportK8sNodesRequest {
+  repeated K8sNodeMetric nodes = 1;
+}
+
+message ExportK8sNodesResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sNodeMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string node = 4;
+
+  // Capacity
+  float cpu_capacity_cores = 10;
+  float cpu_allocatable_cores = 11;
+  uint64 mem_capacity_bytes = 12;
+  uint64 mem_allocatable_bytes = 13;
+  uint32 pods_capacity = 14;
+  uint32 pods_allocatable = 15;
+  uint64 ephemeral_storage_capacity_bytes = 16;
+
+  // Usage
+  optional float cpu_used_cores = 20;
+  optional uint64 mem_used_bytes = 21; // page cache included
+  optional uint32 pods_running = 22;
+  optional uint64 mem_working_set_bytes = 23; // without the cache the kernel can drop at once
+
+  // Requests and limits, summed over the node's pods that have not finished
+  optional float cpu_requests_cores = 24;
+  optional uint64 mem_requests_bytes = 25;
+  optional float cpu_limits_cores = 26;
+  optional uint64 mem_limits_bytes = 27;
+
+  // Percentages of the node's allocatable; pods of its pod capacity. The limits
+  // may pass 100, and so may mem_used_pct, which includes the page cache.
+  optional float cpu_used_pct = 30;
+  optional float mem_used_pct = 31;
+  optional float pods_used_pct = 32;
+  optional float mem_working_set_pct = 33;
+  optional float cpu_requests_pct = 34;
+  optional float mem_requests_pct = 35;
+  optional float cpu_limits_pct = 36;
+  optional float mem_limits_pct = 37;
+
+  // Status
+  bool ready = 40;
+  bool unschedulable = 41;
+  bool memory_pressure = 42;
+  bool disk_pressure = 43;
+  bool pid_pressure = 44;
+  bool network_unavailable = 45;
+
+  // Kubelet filesystems: nodefs (root of the kubelet, logs + emptyDir) and imagefs
+  // (container images and writable layers; the same disk as nodefs on most nodes).
+  optional uint64 fs_capacity_bytes = 50;
+  optional uint64 fs_used_bytes = 51;
+  optional uint64 fs_available_bytes = 52;
+  optional uint64 fs_inodes_total = 53;
+  optional uint64 fs_inodes_used = 54;
+  optional float fs_used_pct = 55;
+  optional uint64 imagefs_capacity_bytes = 56;
+  optional uint64 imagefs_used_bytes = 57;
+  optional uint64 imagefs_available_bytes = 58;
+  optional float imagefs_used_pct = 59;
+  optional float fs_inodes_used_pct = 60;
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S NAMESPACE
+// ============================================================================
+
+message ExportK8sNamespacesRequest {
+  repeated K8sNamespaceMetric namespaces = 1;
+}
+
+message ExportK8sNamespacesResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sNamespaceMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+
+  // Pod Counts
+  uint32 pods_running = 10;
+  uint32 pods_pending = 11;
+  uint32 pods_failed = 12;
+  uint32 pods_succeeded = 13;
+  uint32 pods_total = 14;
+  uint32 containers_running = 15;
+  uint32 containers_total = 16;
+
+  // Requests
+  float cpu_requests_cores = 20;
+  uint64 mem_requests_bytes = 21;
+
+  // Limits
+  float cpu_limits_cores = 30;
+  uint64 mem_limits_bytes = 31;
+
+  // Usage, from the metrics API (metrics-server)
+  optional float cpu_used_cores = 40;
+  optional uint64 mem_working_set_bytes = 42;
+
+  // Percentages of the cluster's allocatable: the sum over its nodes. The limits may pass 100.
+  optional float cpu_requests_pct = 50;
+  optional float mem_requests_pct = 51;
+  optional float cpu_used_pct = 52;
+  optional float mem_working_set_pct = 53;
+  optional float cpu_limits_pct = 54;
+  optional float mem_limits_pct = 55;
+
+  // Health
+  uint32 restarts = 60; // the sum of its pods' restarts
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S POD
+// ============================================================================
+
+message ExportK8sPodsRequest {
+  repeated K8sPodMetric pods = 1;
+}
+
+message ExportK8sPodsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sPodMetric {
+  bytes cluster_id = 1;
+  // When the pod was observed; once it has finished, when it did; on the terminal
+  // sample, when it was deleted.
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+  string pod = 5;
+  string node = 6;
+
+  // Project attribution, from the pod's hexcovery.com/service and
+  // hexcovery.com/service-namespace annotations. Without the first, service is
+  // the app label, else app.kubernetes.io/name.
+  string service = 7;
+  string service_namespace = 8;
+
+  // The workload at the top of the pod's ownership: the Deployment, not its
+  // ReplicaSet; the CronJob, not its Job; the pod itself when nothing owns it.
+  string workload_kind = 10;
+  string workload_name = 11;
+
+  // Requests/Limits: the pod's own where it sets them, else the sum over its
+  // containers and sidecars. Absent when none is set.
+  optional float cpu_requests_cores = 20;
+  optional float cpu_limits_cores = 21;
+  optional uint64 mem_requests_bytes = 22;
+  optional uint64 mem_limits_bytes = 23;
+
+  // Usage. Absent when nothing measures the pod: not started, finished or deleted.
+  optional float cpu_used_cores = 30;
+  optional uint64 mem_used_bytes = 31; // page cache included
+  optional uint64 mem_working_set_bytes = 32; // without the cache the kernel can drop at once
+  // Percentages of the limit: absent without one, or when only some of the
+  // containers have it.
+  optional float cpu_used_limits_pct = 33;
+  optional float mem_used_limits_pct = 34;
+  optional float mem_working_set_limits_pct = 35;
+
+  // Network
+  optional uint64 net_rx_bytes = 40;
+  optional uint64 net_tx_bytes = 41;
+  optional uint64 net_rx_errors = 42;
+  optional uint64 net_tx_errors = 43;
+
+  // Status
+  // The pod's Kubernetes phase, or "Terminated" for a pod that failed only
+  // because it was deleted.
+  string phase = 50;
+  uint32 containers_ready = 51;
+  uint32 containers_total = 52;
+  uint32 restarts = 53;
+  // terminal marks the pod's last sample, sent when the agent sees the pod
+  // deleted. Every other sample leaves it false.
+  bool terminal = 54;
+
+  // Scheduling
+  int64 creation_time_unix_nano = 60;
+  int64 start_time_unix_nano = 61; // 0 if not started
+  string qos_class = 62;
+
+  // Storage: what the kubelet counts against the pod's ephemeral-storage limit
+  // and evicts on (writable layers + logs + emptyDir volumes).
+  optional uint64 ephemeral_storage_used_bytes = 70;
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S CONTAINER
+// ============================================================================
+
+message ExportK8sContainersRequest {
+  repeated K8sContainerMetric containers = 1;
+}
+
+message ExportK8sContainersResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sContainerMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2; // when the pod was observed or, once it has finished, when it did
+  string cluster = 3;
+  string namespace = 4;
+  string pod = 5;
+  string container = 6;
+  string node = 7;
+  string image = 8;
+
+  // Requests/Limits, absent when not set
+  optional float cpu_requests_cores = 10;
+  optional float cpu_limits_cores = 11;
+  optional uint64 mem_requests_bytes = 12;
+  optional uint64 mem_limits_bytes = 13;
+
+  // CPU
+  optional float cpu_used_cores = 20;
+  optional uint64 cpu_throttled_periods = 21;
+  optional uint64 cpu_throttled_time_ns = 22;
+  optional float cpu_used_limits_pct = 23; // of the limit
+
+  // Memory
+  optional uint64 mem_used_bytes = 30; // page cache included
+  optional uint64 mem_working_set_bytes = 31; // without the cache the kernel can drop at once
+  optional uint64 mem_rss_bytes = 32;
+  optional uint64 mem_cached_bytes = 33;
+  optional uint64 mem_swap_bytes = 34;
+  optional float mem_used_limits_pct = 35; // of the limit
+  optional float mem_working_set_limits_pct = 36; // of the limit
+
+  // Filesystem
+  optional uint64 rootfs_used_bytes = 40;
+  optional uint64 rootfs_inodes_used = 41;
+  optional uint64 logs_used_bytes = 42;
+
+  // Status
+  string state = 50; // "Running" | "Waiting" | "Terminated"; empty when not known
+  bool ready = 51;
+  uint32 restarts = 52;
+  string last_terminated_reason = 53;
+  optional int32 last_terminated_exit_code = 54; // absent if no earlier run of it terminated
+}
+
+// ============================================================================
+// K8S WORKLOAD
+// ============================================================================
+
+message ExportK8sWorkloadsRequest {
+  repeated K8sWorkloadMetric workloads = 1;
+}
+
+message ExportK8sWorkloadsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sWorkloadMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+  string workload_kind = 5;
+  string workload_name = 6;
+
+  // Replicas
+  uint32 replicas_desired = 10;
+  uint32 replicas_ready = 11;
+  uint32 replicas_available = 12;
+  uint32 replicas_updated = 13;
+  optional uint32 replicas_unavailable = 14; // absent for a StatefulSet
+
+  // Status; Kubernetes gives the conditions of a Deployment only
+  uint64 generation = 20;
+  uint64 observed_generation = 21;
+  optional bool conditions_available = 22;
+  optional bool conditions_progressing = 23;
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S JOB
+// ============================================================================
+
+message ExportK8sJobsRequest {
+  repeated K8sJobMetric jobs = 1;
+}
+
+message ExportK8sJobsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sJobMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+  string job = 5;
+
+  // Ownership
+  string owner_kind = 10;
+  string owner_name = 11;
+
+  // Timing
+  int64 start_time_unix_nano = 20; // 0 if not started
+  int64 completion_time_unix_nano = 21; // 0 if not completed
+  optional float duration_seconds = 22; // absent if not started
+
+  // Pods
+  uint32 pods_active = 30;
+  uint32 pods_succeeded = 31;
+  uint32 pods_failed = 32;
+
+  // Spec; absent when the Job does not set them
+  optional uint32 parallelism = 40;
+  optional uint32 completions = 41;
+
+  // Status
+  // "Complete" or "Failed" once ended; before, the first condition that holds
+  // ("Suspended", ...), empty when none does.
+  string condition = 50;
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S CRONJOB
+// ============================================================================
+
+message ExportK8sCronJobsRequest {
+  repeated K8sCronJobMetric cronjobs = 1;
+}
+
+message ExportK8sCronJobsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sCronJobMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+  string cronjob = 5;
+
+  // Spec
+  string schedule = 10;
+  bool suspend = 11;
+
+  // Status
+  uint32 jobs_active = 20;
+  int64 last_schedule_time_unix_nano = 21; // 0 if never scheduled
+  int64 last_successful_time_unix_nano = 22; // 0 if never succeeded
+
+  // The last of its Jobs to finish, among those Kubernetes still keeps.
+  string last_job = 30;
+  string last_job_condition = 31; // Complete or Failed; empty if none has finished
+  int64 last_job_finish_time_unix_nano = 32;
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S HPA
+// ============================================================================
+
+message ExportK8sHPAsRequest {
+  repeated K8sHPAMetric hpas = 1;
+}
+
+message ExportK8sHPAsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sHPAMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+  string hpa = 5;
+
+  // Target
+  string target_kind = 10;
+  string target_name = 11;
+
+  // Replicas
+  uint32 replicas_min = 20;
+  uint32 replicas_max = 21;
+  uint32 replicas_current = 22;
+  uint32 replicas_desired = 23;
+
+  // Average utilization, as a percentage of the requests
+  optional uint32 cpu_target_pct = 30;
+  optional uint32 cpu_current_pct = 31;
+  optional uint32 mem_target_pct = 32;
+  optional uint32 mem_current_pct = 33;
+
+  // Status
+  bool scaling_active = 40;
+  bool scaling_limited = 41;
+  int64 last_scale_time_unix_nano = 42; // 0 if never scaled
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S PVC
+// ============================================================================
+
+message ExportK8sPVCsRequest {
+  repeated K8sPVCMetric pvcs = 1;
+}
+
+message ExportK8sPVCsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sPVCMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+  string pvc = 5;
+  string pv = 6;
+  string storage_class = 7;
+
+  // Capacity of the volume bound to the claim; absent until one is
+  optional uint64 capacity_bytes = 10;
+
+  // Status
+  string phase = 20;
+
+  // Allowlisted K8s object metadata (agent-side prefix filter + value cap).
+  map<string, string> labels = 100;
+  map<string, string> annotations = 101;
+}
+
+// ============================================================================
+// K8S VOLUME
+// ============================================================================
+
+message ExportK8sVolumesRequest {
+  repeated K8sVolumeMetric volumes = 1;
+}
+
+message ExportK8sVolumesResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+// The space of a volume backed by a PersistentVolumeClaim, as the kubelet of the
+// node that mounts it reports it: one per claim and pod using it.
+message K8sVolumeMetric {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string cluster = 3;
+  string namespace = 4;
+  string pod = 5;
+  string node = 6;
+  string pvc = 7;
+
+  // Space
+  optional uint64 capacity_bytes = 10;
+  optional uint64 used_bytes = 11;
+  optional uint64 available_bytes = 12;
+  optional float used_pct = 13;
+
+  // Inodes
+  optional uint64 inodes_total = 20;
+  optional uint64 inodes_used = 21;
+  optional float inodes_used_pct = 22;
+}
+
+// ============================================================================
+// K8S EVENT
+// ============================================================================
+
+message ExportK8sEventsRequest {
+  repeated K8sEvent events = 1;
+}
+
+message ExportK8sEventsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message K8sEvent {
+  bytes cluster_id = 1;
+  int64 timestamp_unix_nano = 2; // when the agent received the event
+  string cluster = 3;
+  string namespace = 4;
+
+  // The object the event is about
+  string object_kind = 10;
+  string object_name = 11;
+
+  // Event
+  string type = 20;
+  string reason = 21;
+  string message = 22;
+  uint32 count = 23;
+  string source_component = 24;
+  string source_host = 25;
+}
+
+// ============================================================================
+// LOGS
+// ============================================================================
+
+message ExportLogsRequest {
+  repeated LogEntry logs = 1;
+}
+
+message ExportLogsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+message LogEntry {
+  int64 timestamp_unix_nano = 1;
+  // "fatal" | "error" | "warn" | "info" | "debug", or the entry's own word when it
+  // is none of these. Without a level, "info"; empty for a JSON line.
+  string level = 2;
+  string source = 3; // "file" | "journald" | "container"
+  string host = 4;
+  bytes host_id = 5;
+
+  // Kubernetes fields, empty for non-K8s logs. A pod runs on a node in a
+  // cluster: node/node_id carry the node identity, and host/host_id stay empty
+  // for K8s logs.
+  string cluster = 10;
+  bytes cluster_id = 11;
+  string namespace = 12;
+  string pod = 13;
+  string container = 14;
+  string node = 15; // k8s node name (empty for non-K8s logs)
+  bytes node_id = 16;
+
+  // Content
+  string message = 20;
+  // Structured fields of the entry; `service.name` and `service.namespace` name
+  // the service and the project it belongs to.
+  map<string, string> attributes = 21;
+
+  // Source-specific top-level metadata, populated only where applicable
+  // (empty string otherwise).
+  string file_path = 30; // path of source file for source="file"
+  string unit = 31; // systemd unit name for source="journald"
+
+  // Trace correlation, as hexadecimal text, from the journald fields
+  // TRACE_ID and SPAN_ID. Empty when the entry carries neither.
+  string trace_id = 32;
+  string span_id = 33;
+}
+
+// ============================================================================
+// SYSTEMD UNIT
+// ============================================================================
+
+message ExportSystemdUnitsRequest {
+  repeated SystemdUnitMetric units = 1;
+}
+
+message ExportSystemdUnitsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+// One per systemd unit per host per scrape.
+message SystemdUnitMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+
+  string unit = 10; // e.g. "nginx.service"
+  string load_state = 11; // loaded / not-found / masked
+  string active_state = 12; // active / inactive / failed / activating
+  string sub_state = 13; // running / dead / exited / ...
+}
+
+// ============================================================================
+// HOST SENSOR
+// ============================================================================
+
+message ExportSensorsRequest {
+  repeated HostSensorMetric sensors = 1;
+}
+
+message ExportSensorsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+// One per sensor reading per host per scrape (thermal zones + hwmon).
+message HostSensorMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+
+  string chip = 10; // e.g. "coretemp", "thermal_zone0"
+  string sensor = 11; // e.g. "Core 0", "temp1"
+  string type = 12; // "temp"
+  double value = 13; // °C when type is "temp"
+}
+
+// ============================================================================
+// SMART (disk health, all device classes via smartctl)
+// ============================================================================
+
+message ExportSmartDevicesRequest {
+  repeated SmartDeviceMetric devices = 1;
+}
+
+message ExportSmartDevicesResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+// One per physical device per scrape. The typed fields are what `smartctl -j`
+// normalizes across device classes; vendor-specific ATA attributes go in
+// `attributes`. The metric fields are optional so that "not reported by this
+// device class" is distinct from a real zero (e.g. available_spare 0 = failing vs
+// absent on ATA). A device that reports no overall health is not sent.
+message SmartDeviceMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+
+  string device = 10; // "/dev/nvme0", "/dev/sda"
+  string device_type = 11; // smartctl -d type: "nvme" | "sat" | "scsi"
+  string protocol = 12; // "NVMe" | "ATA" | "SCSI"
+  string model = 13;
+  string serial = 14;
+  bool health_ok = 15; // smart_status.passed
+
+  optional int32 temperature_c = 20;
+  optional uint32 power_on_hours = 21;
+  optional uint32 power_cycles = 22;
+  optional uint32 percentage_used = 23; // NVMe wear indicator (%)
+  optional uint32 available_spare = 24; // NVMe (%)
+  optional uint32 available_spare_threshold = 25; // NVMe (%)
+  optional uint32 critical_warning = 26; // NVMe bitfield
+  optional uint64 media_errors = 27; // NVMe media_and_data_integrity_errors
+  optional uint64 unsafe_shutdowns = 28;
+  optional uint64 reallocated_sectors = 29; // ATA
+  optional uint64 pending_sectors = 30; // ATA
+  optional uint64 uncorrectable_sectors = 31; // ATA
+
+  map<string, string> attributes = 40; // raw vendor attributes
+}
+
+// ============================================================================
+// RAID (software RAID / mdadm)
+// ============================================================================
+
+message ExportRaidArraysRequest {
+  repeated RaidArrayMetric arrays = 1;
+}
+
+message ExportRaidArraysResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+// One per RAID array per scrape, from /proc/mdstat.
+message RaidArrayMetric {
+  bytes host_id = 1;
+  int64 timestamp_unix_nano = 2;
+  string host = 3;
+
+  string array = 10; // "md0"
+  string level = 11; // "raid1" | "raid5" | ...
+  string state = 12; // "active" | "inactive" | "degraded"
+  uint32 devices_total = 13;
+  uint32 devices_active = 14;
+  uint32 devices_failed = 15;
+  uint32 devices_spare = 16;
+  bool degraded = 17;
+  string sync_action = 18; // "idle" | "resync" | "recover" | "reshape" | "check"
+  optional float sync_completed_pct = 19; // absent when idle
+}
+
+// ============================================================================
+// HOST LIFECYCLE (expected terminations)
+// ============================================================================
+
+message ExportLifecycleEventsRequest {
+  repeated LifecycleEvent events = 1;
+}
+
+message ExportLifecycleEventsResponse {
+  uint32 received = 1; // entries accepted
+  uint32 rejected = 2; // entries refused; do not resend them
+  string rejected_reason = 3;
+}
+
+// A host or node going away on purpose: the host agent reports a reboot or a
+// poweroff it saw queued in systemd as it was stopped, the cluster agent a node
+// deleted from the cluster. A K8s node's host is the node: host = node name.
+message LifecycleEvent {
+  int64 timestamp_unix_nano = 1;
+  string event = 2; // "reboot" | "poweroff" | "deleted"
+  string host = 3;
+  bytes host_id = 4;
+
+  string cluster = 10;
+  bytes cluster_id = 11;
+  string node = 12;
+}
