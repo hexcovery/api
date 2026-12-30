@@ -70,7 +70,8 @@ const (
 //
 // Identifiers are UUIDs in 16-byte binary form, empty when they do not apply:
 //   - host_id: the machine, a one-way hash of its machine-id or else a random
-//     value; for a Kubernetes node, a hash of the node name (also node_id);
+//     value; for a Kubernetes node, a hash of cluster_id and the node name (also
+//     node_id);
 //   - cluster_id: the cluster, the UID of its kube-system namespace.
 //
 // An `optional` field is absent when its source does not report the value, so
@@ -352,7 +353,8 @@ func (c *ingestServiceClient) ExportLifecycleEvents(ctx context.Context, in *Exp
 //
 // Identifiers are UUIDs in 16-byte binary form, empty when they do not apply:
 //   - host_id: the machine, a one-way hash of its machine-id or else a random
-//     value; for a Kubernetes node, a hash of the node name (also node_id);
+//     value; for a Kubernetes node, a hash of cluster_id and the node name (also
+//     node_id);
 //   - cluster_id: the cluster, the UID of its kube-system namespace.
 //
 // An `optional` field is absent when its source does not report the value, so
